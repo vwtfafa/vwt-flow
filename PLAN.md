@@ -1,0 +1,76 @@
+# VWT Flow — Project Plan
+
+## Goal
+
+Build an open-source download manager in Rust. Start with reliable direct
+HTTP/HTTPS downloads, add link-management features over time, and introduce
+BitTorrent as a separate module only after the direct-download core is stable.
+
+## Principles
+
+- Keep the download engine independent from the desktop UI.
+- Prefer reliable pause, resume, and recovery over feature breadth.
+- Use open standards and dependencies with compatible licenses.
+- Do not copy proprietary code or bypass access controls.
+- Keep each milestone testable and usable on Windows.
+
+## Phase 0 — Project foundation
+
+- [x] Create the public GitHub repository and Rust workspace.
+- [x] Add the MIT license, project README, and tracked lockfile.
+- [x] Add formatting, lint, and test checks for Windows and Ubuntu.
+
+## Phase 1 — Define the MVP
+
+- [ ] Write down the first-release scope and key user flows.
+- [ ] Choose the desktop UI approach and document the decision.
+- [ ] Define supported Windows versions and the initial storage locations.
+- [ ] Define download states, error reporting, and queue persistence.
+- [ ] Set project conventions for dependencies, testing, and releases.
+
+## Phase 2 — Direct-download engine
+
+- [ ] Add an application entry point and a minimal runnable build.
+- [ ] Accept and validate HTTP and HTTPS download URLs.
+- [ ] Download a file to a user-selected destination.
+- [ ] Report per-download progress, speed, and estimated time remaining.
+- [ ] Support pause and resume when the server supports HTTP range requests.
+- [ ] Recover safely when a server does not support resuming.
+- [ ] Add cancellation, timeouts, and configurable retry behavior.
+- [ ] Add a queue with configurable concurrency and bandwidth limits.
+- [ ] Persist queue state so downloads can continue after restarting the app.
+- [ ] Verify file integrity when a trusted checksum is provided.
+
+## Phase 3 — Desktop experience
+
+- [ ] Add a window for entering or pasting download links.
+- [ ] Show queued, active, paused, completed, and failed downloads.
+- [ ] Add controls to pause, resume, cancel, retry, and remove downloads.
+- [ ] Add settings for the download folder, concurrency, and speed limits.
+- [ ] Show useful error details without exposing sensitive information.
+
+## Phase 4 — Link-management features
+
+- [ ] Group related downloads into named packages.
+- [ ] Import multiple links from text or a supported link-list format.
+- [ ] Add a documented extension point for host-specific integrations.
+- [ ] Implement host integrations only where permitted by the service.
+- [ ] Evaluate archive inspection or extraction as an optional feature.
+
+## Phase 5 — BitTorrent module
+
+- [ ] Evaluate maintained Rust libraries, protocol coverage, and licenses.
+- [ ] Keep torrent functionality isolated from the direct-download engine.
+- [ ] Support opening torrent files and magnet links.
+- [ ] Add torrent queueing, pause/resume, and per-torrent priorities.
+- [ ] Add file selection, upload/download limits, and seeding controls.
+- [ ] Persist torrent state and support rechecking data after restart.
+- [ ] Document network behavior, privacy considerations, and lawful use.
+
+## Phase 6 — Quality and releases
+
+- [ ] Add unit and integration tests for interruption and recovery scenarios.
+- [ ] Test clean installs and upgrades on supported Windows versions.
+- [ ] Review dependencies, licenses, and error handling before each release.
+- [ ] Document installation, configuration, troubleshooting, and contribution.
+- [ ] Produce versioned Windows release packages and publish release notes.
