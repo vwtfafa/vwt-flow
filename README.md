@@ -10,6 +10,8 @@ separate experimental adapter crate.
 > configurable concurrency and bandwidth limits, named packages, multi-link
 > import, and SQLite-backed history. The `vwt-torrent` adapter is not wired
 > into the desktop app and has no persistent queue or restart recovery yet.
+> It does provide a background worker API so a future UI integration can keep
+> torrent operations off the UI thread.
 > Using it starts outbound DHT traffic; added torrents may announce to
 > trackers, and active peers may receive uploaded data. Its initial magnet
 > validation supports BitTorrent v1 BTIH links only; v2/hybrid support is not

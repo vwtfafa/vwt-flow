@@ -4,10 +4,16 @@
 //!
 //! The caller must provide and keep alive a Tokio runtime for the lifetime of
 //! the engine, and must not invoke these async operations on a UI thread.
+//! `TorrentWorker` owns a dedicated runtime for synchronous callers and
+//! delivers nonblocking request results and periodic snapshots.
 //! Opening an engine starts outbound torrent networking. DHT and tracker
 //! communication are enabled by default, while the inbound peer listener and
 //! local service discovery are disabled. Connected peers may still receive
 //! uploaded data while a torrent is active.
+
+mod worker;
+
+pub use worker::{TorrentRequest, TorrentResponse, TorrentWorker, TorrentWorkerEvent};
 
 use std::{collections::HashSet, num::NonZeroU32, path::PathBuf, sync::Arc};
 
@@ -33,6 +39,8 @@ pub enum TorrentError {
     MissingManagedTorrent,
     #[error("torrent engine requires an active Tokio runtime")]
     RuntimeUnavailable,
+    #[error("torrent worker is no longer available")]
+    WorkerUnavailable,
     #[error("torrent engine operation failed")]
     Engine(#[from] anyhow::Error),
 }
@@ -119,6 +127,7 @@ pub struct TorrentFileSnapshot {
     pub selected: bool,
 }
 
+#[derive(Clone)]
 pub struct TorrentEngine {
     session: Arc<Session>,
 }
