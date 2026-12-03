@@ -168,23 +168,15 @@ impl VwtApp {
             .collect::<HashSet<_>>();
         let mut imported = 0;
         for (line, url) in links {
-            let destination = match unique_destination(
-                &directory,
-                &suggested_filename(&url),
-                &mut reserved,
-            ) {
-                Ok(destination) => destination,
-                Err(error) => {
-                    errors.push(format!("Line {line}: {error}"));
-                    continue;
-                }
-            };
-            match queue.add_to_package(
-                url.as_str(),
-                &destination,
-                None,
-                self.selected_package,
-            ) {
+            let destination =
+                match unique_destination(&directory, &suggested_filename(&url), &mut reserved) {
+                    Ok(destination) => destination,
+                    Err(error) => {
+                        errors.push(format!("Line {line}: {error}"));
+                        continue;
+                    }
+                };
+            match queue.add_to_package(url.as_str(), &destination, None, self.selected_package) {
                 Ok(()) => imported += 1,
                 Err(error) => errors.push(format!("Line {line}: {error}")),
             }
@@ -444,11 +436,7 @@ impl eframe::App for VwtApp {
                 egui::ComboBox::from_id_salt("selected-download-package")
                     .selected_text(selected_name)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.selected_package,
-                            None,
-                            "Unpackaged",
-                        );
+                        ui.selectable_value(&mut self.selected_package, None, "Unpackaged");
                         for package in &self.packages {
                             ui.selectable_value(
                                 &mut self.selected_package,
@@ -541,7 +529,12 @@ fn import_status(imported: usize, errors: &[String]) -> String {
     if errors.is_empty() {
         return imported_summary;
     }
-    let details = errors.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+    let details = errors
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
     let remaining = errors.len().saturating_sub(3);
     let more = if remaining == 0 {
         String::new()
@@ -586,9 +579,28 @@ fn unique_destination(
     let upper_stem = initial_stem.to_ascii_uppercase();
     if matches!(
         upper_stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5"
-            | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4"
-            | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     ) {
         safe_name.insert(0, '_');
     }
@@ -611,7 +623,8 @@ fn unique_destination(
         };
         let destination = directory.join(candidate_name);
         let key = destination.to_string_lossy().to_lowercase();
-        let partial_path = partial_download_path(&destination).map_err(|error| error.to_string())?;
+        let partial_path =
+            partial_download_path(&destination).map_err(|error| error.to_string())?;
         if !reserved.contains(&key)
             && !destination
                 .try_exists()
