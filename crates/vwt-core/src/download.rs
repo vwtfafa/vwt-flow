@@ -17,6 +17,8 @@ use std::{
 const BUFFER_SIZE: usize = 64 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const READ_TIMEOUT: Duration = Duration::from_millis(500);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_RUNNING: u8 = 0;
 const STOP_PAUSE: u8 = 1;
 const STOP_CANCEL: u8 = 2;
@@ -180,6 +182,7 @@ pub enum DownloadError {
     InvalidChecksum,
     ChecksumMismatch { expected: String, actual: String },
     Request(reqwest::Error),
+    NetworkTimeout,
     HttpStatus(StatusCode),
     InvalidRangeResponse,
     Io(io::Error),
@@ -191,6 +194,7 @@ impl DownloadError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Request(_) => true,
+            Self::NetworkTimeout => true,
             Self::HttpStatus(status) => {
                 status.is_server_error()
                     || *status == StatusCode::REQUEST_TIMEOUT
@@ -232,6 +236,9 @@ impl fmt::Display for DownloadError {
                 "SHA-256 verification failed (expected {expected}, received {actual})."
             ),
             Self::Request(error) => write!(formatter, "The download request failed: {error}"),
+            Self::NetworkTimeout => {
+                formatter.write_str("The server did not respond before the timeout.")
+            }
             Self::HttpStatus(status) => {
                 write!(formatter, "The server returned HTTP status {status}.")
             }
@@ -367,15 +374,17 @@ async fn download_with_control_async(
 
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(READ_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .map_err(|error| DownloadError::Request(error.without_url()))?;
 
     let mut partial_file = open_partial_file(&partial_path)?;
     let offset = partial_file.metadata().map_err(DownloadError::Io)?.len();
-    let (mut response, offset, total_bytes) =
-        open_response(&client, &url, &mut partial_file, offset).await?;
+    let Some((mut response, offset, total_bytes)) =
+        open_response(&client, &url, &mut partial_file, offset, control).await?
+    else {
+        return Ok(outcome_for_stop(control.reason()));
+    };
     if control.reason() != StopReason::Running {
         return Ok(outcome_for_stop(control.reason()));
     }
@@ -387,6 +396,7 @@ async fn download_with_control_async(
     let mut interval_start = Instant::now();
     let mut interval_bytes = 0_u64;
     let mut last_speed = 0_u64;
+    let mut last_activity = Instant::now();
 
     loop {
         match control.reason() {
@@ -399,12 +409,16 @@ async fn download_with_control_async(
             Err(_) => match control.reason() {
                 StopReason::Pause => return Ok(DownloadOutcome::Paused),
                 StopReason::Cancel => return Ok(DownloadOutcome::Cancelled),
+                StopReason::Running if last_activity.elapsed() >= READ_STALL_TIMEOUT => {
+                    return Err(DownloadError::NetworkTimeout);
+                }
                 StopReason::Running => continue,
             },
             Ok(Err(error)) => return Err(DownloadError::Request(error.without_url())),
             Ok(Ok(None)) => break,
             Ok(Ok(Some(chunk))) => chunk,
         };
+        last_activity = Instant::now();
         let bytes_read = chunk.len();
 
         partial_file.write_all(&chunk).map_err(DownloadError::Io)?;
@@ -507,15 +521,15 @@ async fn open_response(
     url: &Url,
     partial_file: &mut File,
     offset: u64,
-) -> Result<(reqwest::Response, u64, Option<u64>), DownloadError> {
+    control: &DownloadControl,
+) -> Result<Option<(reqwest::Response, u64, Option<u64>)>, DownloadError> {
     let mut request = client.get(url.clone());
     if offset > 0 {
         request = request.header(header::RANGE, format!("bytes={offset}-"));
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| DownloadError::Request(error.without_url()))?;
+    let Some(response) = send_request(request, control).await? else {
+        return Ok(None);
+    };
 
     if offset > 0 {
         if response.status() == StatusCode::PARTIAL_CONTENT {
@@ -526,13 +540,13 @@ async fn open_response(
                             .content_length()
                             .map(|remaining| offset.saturating_add(remaining))
                     });
-                    return Ok((response, offset, total));
+                    return Ok(Some((response, offset, total)));
                 }
             }
         } else if response.status() == StatusCode::OK {
             partial_file.set_len(0).map_err(DownloadError::Io)?;
             let total = response.content_length();
-            return Ok((response, 0, total));
+            return Ok(Some((response, 0, total)));
         } else if response.status() != StatusCode::RANGE_NOT_SATISFIABLE
             && !response.status().is_success()
         {
@@ -540,16 +554,14 @@ async fn open_response(
         }
 
         partial_file.set_len(0).map_err(DownloadError::Io)?;
-        let response = client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|error| DownloadError::Request(error.without_url()))?;
+        let Some(response) = send_request(client.get(url.clone()), control).await? else {
+            return Ok(None);
+        };
         if !response.status().is_success() {
             return Err(DownloadError::HttpStatus(response.status()));
         }
         let total = response.content_length();
-        return Ok((response, 0, total));
+        return Ok(Some((response, 0, total)));
     }
 
     if !response.status().is_success() {
@@ -566,7 +578,32 @@ async fn open_response(
     } else {
         response.content_length()
     };
-    Ok((response, 0, total))
+    Ok(Some((response, 0, total)))
+}
+
+async fn send_request(
+    request: reqwest::RequestBuilder,
+    control: &DownloadControl,
+) -> Result<Option<reqwest::Response>, DownloadError> {
+    let started_at = Instant::now();
+    let request = request.send();
+    tokio::pin!(request);
+
+    loop {
+        if control.reason() != StopReason::Running {
+            return Ok(None);
+        }
+        match tokio::time::timeout(READ_TIMEOUT, &mut request).await {
+            Err(_) if started_at.elapsed() >= REQUEST_TIMEOUT => {
+                return Err(DownloadError::NetworkTimeout);
+            }
+            Err(_) => {}
+            Ok(Err(error)) => {
+                return Err(DownloadError::Request(error.without_url()));
+            }
+            Ok(Ok(response)) => return Ok(Some(response)),
+        }
+    }
 }
 
 fn parse_content_range(response: &reqwest::Response) -> Option<(u64, Option<u64>)> {
