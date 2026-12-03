@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/vwt-app", "crates/vwt-core"]
+members = ["apps/vwt-app", "crates/vwt-core", "crates/vwt-torrent"]
 resolver = "2"
 
 [workspace.package]
