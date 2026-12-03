@@ -34,7 +34,8 @@ server supports byte ranges; if it does not, VWT Flow safely starts the
 transfer over.
 The workspace contains the `vwt-core` download library and the `vwt-app`
 desktop UI. See [MVP.md](docs/MVP.md) for scope and [PLAN.md](PLAN.md) for the
-roadmap.
+roadmap. The planned host-specific resolver boundary is described in
+[EXTENSIONS.md](docs/EXTENSIONS.md).
 
 ## License
 
