@@ -246,7 +246,9 @@ impl fmt::Display for DownloadError {
                     "Could not safely finalize the downloaded file: {error}"
                 )
             }
-            Self::Runtime(error) => write!(formatter, "Could not start the download runtime: {error}"),
+            Self::Runtime(error) => {
+                write!(formatter, "Could not start the download runtime: {error}")
+            }
         }
     }
 }
@@ -410,9 +412,7 @@ async fn download_with_control_async(
         };
         let bytes_read = chunk.len();
 
-        partial_file
-            .write_all(&chunk)
-            .map_err(DownloadError::Io)?;
+        partial_file.write_all(&chunk).map_err(DownloadError::Io)?;
         downloaded_bytes = downloaded_bytes.saturating_add(bytes_read as u64);
         interval_bytes = interval_bytes.saturating_add(bytes_read as u64);
         limiter.wait_for(bytes_read, control);
