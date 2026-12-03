@@ -1,19 +1,32 @@
-use reqwest::{StatusCode, Url, blocking::Client};
+use reqwest::{StatusCode, Url, blocking::Client, header};
+use sha2::{Digest, Sha256};
 use std::{
     error::Error,
     fmt,
-    io::{self, Read, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, AtomicU64, Ordering},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
 const BUFFER_SIZE: usize = 64 * 1024;
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const READ_TIMEOUT: Duration = Duration::from_millis(500);
+const STOP_RUNNING: u8 = 0;
+const STOP_PAUSE: u8 = 1;
+const STOP_CANCEL: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DownloadProgress {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub speed_bytes_per_second: u64,
+    pub eta_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +34,91 @@ pub struct DownloadSummary {
     pub destination: PathBuf,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
+    pub cleanup_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadOutcome {
+    Completed(DownloadSummary),
+    Paused,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Running,
+    Pause,
+    Cancel,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadControl(Arc<AtomicU8>);
+
+impl Default for DownloadControl {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU8::new(STOP_RUNNING)))
+    }
+}
+
+impl DownloadControl {
+    pub fn pause(&self) {
+        self.0.store(STOP_PAUSE, Ordering::Release);
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(STOP_CANCEL, Ordering::Release);
+    }
+
+    pub fn reason(&self) -> StopReason {
+        match self.0.load(Ordering::Acquire) {
+            STOP_PAUSE => StopReason::Pause,
+            STOP_CANCEL => StopReason::Cancel,
+            _ => StopReason::Running,
+        }
+    }
+}
+
+pub struct BandwidthLimiter {
+    bytes_per_second: AtomicU64,
+    next_available_at: Mutex<Instant>,
+}
+
+impl BandwidthLimiter {
+    pub fn new(bytes_per_second: u64) -> Self {
+        Self {
+            bytes_per_second: AtomicU64::new(bytes_per_second),
+            next_available_at: Mutex::new(Instant::now()),
+        }
+    }
+
+    pub fn set_limit(&self, bytes_per_second: u64) {
+        self.bytes_per_second
+            .store(bytes_per_second, Ordering::Release);
+    }
+
+    fn wait_for(&self, bytes: usize, control: &DownloadControl) {
+        let rate = self.bytes_per_second.load(Ordering::Acquire);
+        if rate == 0 {
+            return;
+        }
+
+        let duration = Duration::from_secs_f64(bytes as f64 / rate as f64);
+        let mut next_available_at = self
+            .next_available_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let start = (*next_available_at).max(now);
+        *next_available_at = start + duration;
+        drop(next_available_at);
+
+        while Instant::now() < start + duration {
+            if control.reason() != StopReason::Running {
+                return;
+            }
+            thread::sleep((start + duration - Instant::now()).min(READ_TIMEOUT));
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -30,11 +128,30 @@ pub enum DownloadError {
     CredentialsNotAllowed,
     InvalidDestination,
     DestinationAlreadyExists,
+    InvalidPartialFile(PathBuf),
+    InvalidChecksum,
+    ChecksumMismatch { expected: String, actual: String },
     Request(reqwest::Error),
     ResponseRead(io::Error),
     HttpStatus(StatusCode),
+    InvalidRangeResponse,
     Io(io::Error),
-    Persist(tempfile::PersistError),
+    Finalize(io::Error),
+}
+
+impl DownloadError {
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Request(error) => true,
+            Self::ResponseRead(_) => true,
+            Self::HttpStatus(status) => {
+                status.is_server_error()
+                    || *status == StatusCode::REQUEST_TIMEOUT
+                    || *status == StatusCode::TOO_MANY_REQUESTS
+            }
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for DownloadError {
@@ -53,6 +170,16 @@ impl fmt::Display for DownloadError {
             Self::DestinationAlreadyExists => {
                 formatter.write_str("The destination file already exists; it was not overwritten.")
             }
+            Self::InvalidPartialFile(path) => {
+                write!(formatter, "The partial download is not a regular file: {}", path.display())
+            }
+            Self::InvalidChecksum => {
+                formatter.write_str("SHA-256 checksums must contain exactly 64 hexadecimal digits.")
+            }
+            Self::ChecksumMismatch { expected, actual } => write!(
+                formatter,
+                "SHA-256 verification failed (expected {expected}, received {actual})."
+            ),
             Self::Request(error) => write!(formatter, "The download request failed: {error}"),
             Self::ResponseRead(error) => {
                 write!(formatter, "Could not read the server response: {error}")
@@ -60,12 +187,12 @@ impl fmt::Display for DownloadError {
             Self::HttpStatus(status) => {
                 write!(formatter, "The server returned HTTP status {status}.")
             }
+            Self::InvalidRangeResponse => {
+                formatter.write_str("The server returned an invalid byte-range response.")
+            }
             Self::Io(error) => write!(formatter, "A local file operation failed: {error}"),
-            Self::Persist(error) => {
-                write!(
-                    formatter,
-                    "Could not safely finalize the downloaded file: {error}"
-                )
+            Self::Finalize(error) => {
+                write!(formatter, "Could not safely finalize the downloaded file: {error}")
             }
         }
     }
@@ -75,9 +202,7 @@ impl Error for DownloadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Request(error) => Some(error),
-            Self::ResponseRead(error) => Some(error),
-            Self::Io(error) => Some(error),
-            Self::Persist(error) => Some(error),
+            Self::ResponseRead(error) | Self::Io(error) | Self::Finalize(error) => Some(error),
             _ => None,
         }
     }
@@ -104,6 +229,14 @@ pub fn parse_download_url(input: &str) -> Result<Url, DownloadError> {
     Ok(url)
 }
 
+pub fn validate_sha256(checksum: &str) -> Result<String, DownloadError> {
+    let normalized = checksum.trim().to_ascii_lowercase();
+    if normalized.len() != 64 || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(DownloadError::InvalidChecksum);
+    }
+    Ok(normalized)
+}
+
 pub fn suggested_filename(url: &Url) -> String {
     url.path_segments()
         .and_then(|mut segments| segments.next_back())
@@ -112,15 +245,41 @@ pub fn suggested_filename(url: &Url) -> String {
         .to_owned()
 }
 
+pub fn partial_download_path(destination: &Path) -> Result<PathBuf, DownloadError> {
+    let Some(file_name) = destination.file_name() else {
+        return Err(DownloadError::InvalidDestination);
+    };
+    let mut partial_name = file_name.to_os_string();
+    partial_name.push(".vwt-part");
+    Ok(destination.with_file_name(partial_name))
+}
+
 pub fn download_to(
     input: &str,
     destination: &Path,
-    mut on_progress: impl FnMut(DownloadProgress),
+    on_progress: impl FnMut(DownloadProgress),
 ) -> Result<DownloadSummary, DownloadError> {
+    let control = DownloadControl::default();
+    let limiter = BandwidthLimiter::new(0);
+    match download_with_control(input, destination, None, &control, &limiter, on_progress)? {
+        DownloadOutcome::Completed(summary) => Ok(summary),
+        DownloadOutcome::Paused | DownloadOutcome::Cancelled => {
+            unreachable!("the default download control never stops")
+        }
+    }
+}
+
+pub fn download_with_control(
+    input: &str,
+    destination: &Path,
+    expected_sha256: Option<&str>,
+    control: &DownloadControl,
+    limiter: &BandwidthLimiter,
+    mut on_progress: impl FnMut(DownloadProgress),
+) -> Result<DownloadOutcome, DownloadError> {
     let url = parse_download_url(input)?;
-    let Some(_) = destination.file_name() else {
-        return Err(DownloadError::InvalidDestination);
-    };
+    let expected_sha256 = expected_sha256.map(validate_sha256).transpose()?;
+    let partial_path = partial_download_path(destination)?;
 
     if destination.try_exists().map_err(DownloadError::Io)? {
         return Err(DownloadError::DestinationAlreadyExists);
@@ -130,68 +289,235 @@ pub fn download_to(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut temporary_file = tempfile::NamedTempFile::new_in(parent).map_err(DownloadError::Io)?;
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(15))
+        .read_timeout(READ_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .map_err(|error| DownloadError::Request(error.without_url()))?;
-    let mut response = client
-        .get(url)
-        .send()
-        .map_err(|error| DownloadError::Request(error.without_url()))?;
 
-    if !response.status().is_success() {
-        return Err(DownloadError::HttpStatus(response.status()));
+    let mut partial_file = open_partial_file(&partial_path)?;
+    let offset = partial_file.metadata().map_err(DownloadError::Io)?.len();
+    let (mut response, offset, total_bytes) =
+        open_response(&client, &url, &mut partial_file, offset)?;
+    if control.reason() != StopReason::Running {
+        return Ok(outcome_for_stop(control.reason()));
     }
 
-    let total_bytes = response.content_length();
-    let mut downloaded_bytes = 0_u64;
+    partial_file
+        .seek(SeekFrom::Start(offset))
+        .map_err(DownloadError::Io)?;
+    let mut downloaded_bytes = offset;
+    let mut interval_start = Instant::now();
+    let mut interval_bytes = 0_u64;
+    let mut last_speed = 0_u64;
     let mut buffer = [0_u8; BUFFER_SIZE];
-    let mut last_progress = Instant::now();
 
     loop {
-        let bytes_read = response
-            .read(&mut buffer)
-            .map_err(DownloadError::ResponseRead)?;
+        match control.reason() {
+            StopReason::Pause => return Ok(DownloadOutcome::Paused),
+            StopReason::Cancel => return Ok(DownloadOutcome::Cancelled),
+            StopReason::Running => {}
+        }
+
+        let bytes_read = match response.read(&mut buffer) {
+            Ok(bytes_read) => bytes_read,
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                match control.reason() {
+                    StopReason::Pause => return Ok(DownloadOutcome::Paused),
+                    StopReason::Cancel => return Ok(DownloadOutcome::Cancelled),
+                    StopReason::Running => return Err(DownloadError::ResponseRead(error)),
+                }
+            }
+            Err(error) => return Err(DownloadError::ResponseRead(error)),
+        };
         if bytes_read == 0 {
             break;
         }
 
-        temporary_file
+        partial_file
             .write_all(&buffer[..bytes_read])
             .map_err(DownloadError::Io)?;
-        downloaded_bytes += bytes_read as u64;
+        downloaded_bytes = downloaded_bytes.saturating_add(bytes_read as u64);
+        interval_bytes = interval_bytes.saturating_add(bytes_read as u64);
+        limiter.wait_for(bytes_read, control);
 
-        if last_progress.elapsed() >= PROGRESS_INTERVAL {
-            on_progress(DownloadProgress {
+        let elapsed = interval_start.elapsed();
+        if elapsed >= PROGRESS_INTERVAL {
+            last_speed = (interval_bytes as f64 / elapsed.as_secs_f64()) as u64;
+            on_progress(make_progress(
                 downloaded_bytes,
                 total_bytes,
-            });
-            last_progress = Instant::now();
+                last_speed,
+            ));
+            interval_start = Instant::now();
+            interval_bytes = 0;
         }
     }
 
-    temporary_file.flush().map_err(DownloadError::Io)?;
-    temporary_file
-        .as_file()
-        .sync_all()
-        .map_err(DownloadError::Io)?;
-    temporary_file
-        .persist_noclobber(destination)
-        .map_err(DownloadError::Persist)?;
+    partial_file.flush().map_err(DownloadError::Io)?;
+    partial_file.sync_all().map_err(DownloadError::Io)?;
+    drop(partial_file);
 
-    let summary = DownloadSummary {
+    if let Some(expected_sha256) = expected_sha256 {
+        let actual_sha256 = hash_file(&partial_path)?;
+        if actual_sha256 != expected_sha256 {
+            return Err(DownloadError::ChecksumMismatch {
+                expected: expected_sha256,
+                actual: actual_sha256,
+            });
+        }
+    }
+
+    if destination.try_exists().map_err(DownloadError::Io)? {
+        return Err(DownloadError::DestinationAlreadyExists);
+    }
+    fs::hard_link(&partial_path, destination).map_err(DownloadError::Finalize)?;
+    let cleanup_warning = fs::remove_file(&partial_path)
+        .err()
+        .map(|error| format!("The partial file could not be removed: {error}"));
+
+    let speed = if interval_start.elapsed().is_zero() {
+        last_speed
+    } else {
+        (interval_bytes as f64 / interval_start.elapsed().as_secs_f64()) as u64
+    };
+    on_progress(make_progress(downloaded_bytes, total_bytes, speed));
+
+    Ok(DownloadOutcome::Completed(DownloadSummary {
         destination: destination.to_owned(),
         downloaded_bytes,
         total_bytes,
-    };
-    on_progress(DownloadProgress {
+        cleanup_warning,
+    }))
+}
+
+fn outcome_for_stop(reason: StopReason) -> DownloadOutcome {
+    match reason {
+        StopReason::Pause => DownloadOutcome::Paused,
+        StopReason::Cancel => DownloadOutcome::Cancelled,
+        StopReason::Running => unreachable!("a running control is not a stop reason"),
+    }
+}
+
+fn make_progress(
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    speed_bytes_per_second: u64,
+) -> DownloadProgress {
+    let eta_seconds = total_bytes
+        .filter(|total| *total > downloaded_bytes)
+        .filter(|_| speed_bytes_per_second > 0)
+        .map(|total| (total - downloaded_bytes) / speed_bytes_per_second);
+    DownloadProgress {
         downloaded_bytes,
         total_bytes,
-    });
+        speed_bytes_per_second,
+        eta_seconds,
+    }
+}
 
-    Ok(summary)
+fn open_partial_file(path: &Path) -> Result<File, DownloadError> {
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => {
+            let metadata = fs::symlink_metadata(path).map_err(DownloadError::Io)?;
+            if !metadata.file_type().is_file() {
+                return Err(DownloadError::InvalidPartialFile(path.to_owned()));
+            }
+            Ok(file)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(DownloadError::Io),
+        Err(error) => Err(DownloadError::Io(error)),
+    }
+}
+
+fn open_response(
+    client: &Client,
+    url: &Url,
+    partial_file: &mut File,
+    offset: u64,
+) -> Result<(reqwest::blocking::Response, u64, Option<u64>), DownloadError> {
+    let mut request = client.get(url.clone());
+    if offset > 0 {
+        request = request.header(header::RANGE, format!("bytes={offset}-"));
+    }
+    let response = request
+        .send()
+        .map_err(|error| DownloadError::Request(error.without_url()))?;
+
+    if offset > 0 {
+        if response.status() == StatusCode::PARTIAL_CONTENT {
+            if let Some((range_start, total)) = parse_content_range(&response) {
+                if range_start == offset {
+                    let total = total.or_else(|| {
+                        response
+                            .content_length()
+                            .map(|remaining| offset.saturating_add(remaining))
+                    });
+                    return Ok((response, offset, total));
+                }
+            }
+        } else if response.status() == StatusCode::OK {
+            partial_file.set_len(0).map_err(DownloadError::Io)?;
+            return Ok((response, 0, response_length_from_response(&response)));
+        } else if response.status() != StatusCode::RANGE_NOT_SATISFIABLE
+            && !response.status().is_success()
+        {
+            return Err(DownloadError::HttpStatus(response.status()));
+        }
+
+        partial_file.set_len(0).map_err(DownloadError::Io)?;
+        let response = client
+            .get(url.clone())
+            .send()
+            .map_err(|error| DownloadError::Request(error.without_url()))?;
+        if !response.status().is_success() {
+            return Err(DownloadError::HttpStatus(response.status()));
+        }
+        let total = response.content_length();
+        return Ok((response, 0, total));
+    }
+
+    if !response.status().is_success() {
+        return Err(DownloadError::HttpStatus(response.status()));
+    }
+    let total = if response.status() == StatusCode::PARTIAL_CONTENT {
+        parse_content_range(&response).and_then(|(_, total)| total)
+    } else {
+        response.content_length()
+    };
+    Ok((response, 0, total))
+}
+
+fn response_length_from_response(response: &reqwest::blocking::Response) -> Option<u64> {
+    response.content_length()
+}
+
+fn parse_content_range(response: &reqwest::blocking::Response) -> Option<(u64, Option<u64>)> {
+    let value = response.headers().get(header::CONTENT_RANGE)?.to_str().ok()?;
+    let range = value.strip_prefix("bytes ")?;
+    let (range, total) = range.split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    Some((start.parse().ok()?, total.parse().ok()))
+}
+
+fn hash_file(path: &Path) -> Result<String, DownloadError> {
+    let mut file = File::open(path).map_err(DownloadError::Io)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; BUFFER_SIZE];
+    loop {
+        let bytes_read = file.read(&mut buffer).map_err(DownloadError::Io)?;
+        if bytes_read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..bytes_read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(test)]
@@ -233,40 +559,136 @@ mod tests {
     }
 
     #[test]
+    fn validates_sha256_case_and_length() {
+        let checksum = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        assert_eq!(
+            validate_sha256(checksum).unwrap(),
+            checksum.to_ascii_lowercase()
+        );
+        assert!(matches!(
+            validate_sha256("not-a-hash"),
+            Err(DownloadError::InvalidChecksum)
+        ));
+    }
+
+    #[test]
     fn suggests_a_name_from_the_url_path_or_uses_a_fallback() {
         let file_url =
             parse_download_url("https://example.com/files/archive.zip?token=hidden").unwrap();
         let root_url = parse_download_url("https://example.com/").unwrap();
-
         assert_eq!(suggested_filename(&file_url), "archive.zip");
         assert_eq!(suggested_filename(&root_url), "download");
     }
 
     #[test]
     fn downloads_response_body_to_destination_and_reports_progress() {
-        let (url, server) = serve_response("200 OK", b"download data");
+        let (url, server) = serve_response("200 OK", &[], b"download data");
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("file.bin");
         let mut progress = Vec::new();
+        let control = DownloadControl::default();
+        let limiter = BandwidthLimiter::new(0);
 
-        let result = download_to(&url, &destination, |update| progress.push(update)).unwrap();
+        let result = download_with_control(
+            &url,
+            &destination,
+            None,
+            &control,
+            &limiter,
+            |update| progress.push(update),
+        )
+        .unwrap();
         server.join().unwrap();
 
+        let DownloadOutcome::Completed(summary) = result else {
+            panic!("download should have completed");
+        };
         assert_eq!(fs::read(&destination).unwrap(), b"download data");
-        assert_eq!(result.downloaded_bytes, 13);
-        assert_eq!(result.total_bytes, Some(13));
-        assert_eq!(
-            progress.last(),
-            Some(&DownloadProgress {
-                downloaded_bytes: 13,
-                total_bytes: Some(13),
-            })
+        assert_eq!(summary.downloaded_bytes, 13);
+        assert_eq!(summary.total_bytes, Some(13));
+        assert_eq!(progress.last().unwrap().downloaded_bytes, 13);
+    }
+
+    #[test]
+    fn resumes_a_partial_file_when_the_server_honors_ranges() {
+        let (url, server) = serve_response(
+            "206 Partial Content",
+            &["Content-Range: bytes 5-10/11"],
+            b"second",
         );
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("file.bin");
+        let partial_path = partial_download_path(&destination).unwrap();
+        fs::write(&partial_path, b"first").unwrap();
+
+        let result = download_to(&url, &destination, |_| {}).unwrap();
+        server.join().unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"firstsecond");
+        assert_eq!(result.downloaded_bytes, 11);
+        assert!(!partial_path.exists());
+    }
+
+    #[test]
+    fn restarts_instead_of_appending_when_ranges_are_ignored() {
+        let (url, server) = serve_response("200 OK", &[], b"fresh complete file");
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("file.bin");
+        let partial_path = partial_download_path(&destination).unwrap();
+        fs::write(&partial_path, b"old partial").unwrap();
+
+        download_to(&url, &destination, |_| {}).unwrap();
+        server.join().unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"fresh complete file");
+    }
+
+    #[test]
+    fn verifies_sha256_before_finalizing_the_destination() {
+        let (url, server) = serve_response("200 OK", &[], b"abc");
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("file.bin");
+        let control = DownloadControl::default();
+        let limiter = BandwidthLimiter::new(0);
+        let checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        let result =
+            download_with_control(&url, &destination, Some(checksum), &control, &limiter, |_| {})
+                .unwrap();
+        server.join().unwrap();
+
+        assert!(matches!(result, DownloadOutcome::Completed(_)));
+        assert_eq!(fs::read(destination).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn rejects_checksum_mismatch_without_creating_the_destination() {
+        let (url, server) = serve_response("200 OK", &[], b"abc");
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("file.bin");
+        let control = DownloadControl::default();
+        let limiter = BandwidthLimiter::new(0);
+
+        let result = download_with_control(
+            &url,
+            &destination,
+            Some(&"0".repeat(64)),
+            &control,
+            &limiter,
+            |_| {},
+        );
+        server.join().unwrap();
+
+        assert!(matches!(
+            result,
+            Err(DownloadError::ChecksumMismatch { .. })
+        ));
+        assert!(!destination.exists());
     }
 
     #[test]
     fn rejects_http_errors_without_creating_a_destination() {
-        let (url, server) = serve_response("404 Not Found", b"missing");
+        let (url, server) = serve_response("404 Not Found", &[], b"missing");
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("missing.bin");
 
@@ -295,13 +717,22 @@ mod tests {
         assert_eq!(fs::read(destination).unwrap(), b"keep this");
     }
 
-    fn serve_response(status: &str, body: &[u8]) -> (String, JoinHandle<()>) {
+    fn serve_response(
+        status: &str,
+        headers: &[&str],
+        body: &[u8],
+    ) -> (String, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        let mut response = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
             body.len()
         );
+        for header in headers {
+            response.push_str(header);
+            response.push_str("\r\n");
+        }
+        response.push_str("\r\n");
         let mut response = response.into_bytes();
         response.extend_from_slice(body);
 
