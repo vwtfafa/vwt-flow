@@ -1,10 +1,12 @@
 # VWT Flow
 
-VWT Flow is an open-source download manager written in Rust. The project is
-starting with a reliable foundation for direct HTTP/HTTPS downloads, with a
-separate torrent module planned for a later phase.
+VWT Flow is an open-source download manager written in Rust. It starts with
+direct HTTP/HTTPS downloads, with a separate torrent module planned for a
+later phase.
 
-> **Project status:** Early development. The desktop shell is available; download functionality is not implemented yet.
+> **Project status:** Early development. The app can download one HTTP/HTTPS
+> file at a time and show transfer progress. Queue management, pause/resume,
+> and persistent download history are not implemented yet.
 
 ## Development
 
@@ -16,15 +18,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
 
-Start the desktop shell with:
+Start the desktop app with:
 
 ```powershell
 cargo run -p vwt-app
 ```
 
-The workspace contains the `vwt-core` library crate and the `vwt-app` desktop
-shell. See [MVP.md](docs/MVP.md) for the initial scope and [PLAN.md](PLAN.md)
-for the project roadmap.
+Enter an HTTP or HTTPS URL, select a destination file, and start the download.
+The workspace contains the `vwt-core` download library and the `vwt-app`
+desktop UI. See [MVP.md](docs/MVP.md) for scope and [PLAN.md](PLAN.md) for the
+roadmap.
 
 ## License
 
