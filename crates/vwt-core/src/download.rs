@@ -332,7 +332,7 @@ pub fn download_with_control(
     mut on_progress: impl FnMut(DownloadProgress),
 ) -> Result<DownloadOutcome, DownloadError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .map_err(DownloadError::Runtime)?;
     runtime.block_on(download_with_control_async(
