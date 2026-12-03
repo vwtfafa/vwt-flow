@@ -6,9 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     collections::HashMap,
     error::Error,
-    fmt,
-    fs,
-    io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -184,13 +182,7 @@ impl DownloadQueue {
         let settings = store.load_settings()?;
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mpsc::channel();
-        let manager = QueueManager::new(
-            store,
-            downloads,
-            settings,
-            command_receiver,
-            event_sender,
-        );
+        let manager = QueueManager::new(store, downloads, settings, command_receiver, event_sender);
         thread::Builder::new()
             .name("vwt-download-queue".to_owned())
             .spawn(move || manager.run())?;
@@ -308,8 +300,7 @@ impl Store {
     fn open(path: &Path) -> Result<Self, QueueError> {
         let connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        let version: i64 =
-            connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > DATABASE_VERSION {
             return Err(QueueError::Invalid(format!(
                 "Queue database version {version} is newer than supported version {DATABASE_VERSION}."
@@ -359,7 +350,8 @@ impl Store {
              FROM downloads ORDER BY id",
         )?;
         let rows = statement.query_map([], row_to_download)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(QueueError::from)
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(QueueError::from)
     }
 
     fn load_settings(&mut self) -> Result<QueueSettings, QueueError> {
@@ -423,11 +415,7 @@ impl Store {
         self.connection.execute(
             "INSERT INTO downloads (url, destination, state, expected_sha256)
              VALUES (?1, ?2, 'queued', ?3)",
-            params![
-                url,
-                destination.to_string_lossy().as_ref(),
-                expected_sha256
-            ],
+            params![url, destination.to_string_lossy().as_ref(), expected_sha256],
         )?;
         let id = self.connection.last_insert_rowid();
         self.get(id)
@@ -457,7 +445,9 @@ impl Store {
             params![state.as_str(), retry_count as i64, error, id],
         )?;
         if changed == 0 {
-            return Err(QueueError::Invalid(format!("Download {id} no longer exists.")));
+            return Err(QueueError::Invalid(format!(
+                "Download {id} no longer exists."
+            )));
         }
         Ok(())
     }
@@ -482,7 +472,9 @@ impl Store {
             .connection
             .execute("DELETE FROM downloads WHERE id = ?1", [id])?;
         if changed == 0 {
-            return Err(QueueError::Invalid(format!("Download {id} no longer exists.")));
+            return Err(QueueError::Invalid(format!(
+                "Download {id} no longer exists."
+            )));
         }
         Ok(())
     }
@@ -507,9 +499,13 @@ fn row_to_download(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadEntry> {
         state: DownloadState::parse(&raw_state)?,
         progress: DownloadProgress {
             downloaded_bytes: nonnegative_integer(downloaded_bytes, 4)?,
-            total_bytes: total_bytes.map(|value| nonnegative_integer(value, 5)).transpose()?,
+            total_bytes: total_bytes
+                .map(|value| nonnegative_integer(value, 5))
+                .transpose()?,
             speed_bytes_per_second: nonnegative_integer(speed_bytes_per_second, 6)?,
-            eta_seconds: eta_seconds.map(|value| nonnegative_integer(value, 7)).transpose()?,
+            eta_seconds: eta_seconds
+                .map(|value| nonnegative_integer(value, 7))
+                .transpose()?,
         },
         expected_sha256: row.get(8)?,
         retry_count: u32::try_from(retry_count).map_err(|error| {
@@ -628,11 +624,9 @@ impl QueueManager {
                 destination,
                 expected_sha256,
             } => {
-                let entry = self.store.insert(
-                    &url,
-                    &destination,
-                    expected_sha256.as_deref(),
-                )?;
+                let entry = self
+                    .store
+                    .insert(&url, &destination, expected_sha256.as_deref())?;
                 self.downloads.push(entry);
                 self.dirty = true;
             }
@@ -700,10 +694,9 @@ impl QueueManager {
             }
             WorkerEvent::Finished { id, result } => {
                 if let Some(worker) = self.active.remove(&id) {
-                    worker
-                        .join_handle
-                        .join()
-                        .map_err(|_| QueueError::Invalid(format!("Download worker {id} panicked.")))?;
+                    worker.join_handle.join().map_err(|_| {
+                        QueueError::Invalid(format!("Download worker {id} panicked."))
+                    })?;
                 }
                 self.progress_saved_at.remove(&id);
                 match result {
@@ -748,11 +741,21 @@ impl QueueManager {
                                 "{message} Retrying ({next_retry}/{}) in {delay_seconds}s.",
                                 self.settings.max_retries
                             );
-                            self.change_state(id, DownloadState::Queued, next_retry, Some(&retry_message))?;
+                            self.change_state(
+                                id,
+                                DownloadState::Queued,
+                                next_retry,
+                                Some(&retry_message),
+                            )?;
                             self.retry_at
                                 .insert(id, Instant::now() + Duration::from_secs(delay_seconds));
                         } else {
-                            self.change_state(id, DownloadState::Failed, retry_count, Some(&message))?;
+                            self.change_state(
+                                id,
+                                DownloadState::Failed,
+                                retry_count,
+                                Some(&message),
+                            )?;
                         }
                     }
                 }
@@ -767,7 +770,10 @@ impl QueueManager {
             let now = Instant::now();
             let next = self.downloads.iter().find(|entry| {
                 entry.state == DownloadState::Queued
-                    && self.retry_at.get(&entry.id).is_none_or(|retry_at| *retry_at <= now)
+                    && self
+                        .retry_at
+                        .get(&entry.id)
+                        .is_none_or(|retry_at| *retry_at <= now)
             });
             let Some(entry) = next.cloned() else {
                 break;
@@ -799,20 +805,14 @@ impl QueueManager {
                         &worker_control,
                         &limiter,
                         |progress| {
-                            let _ = worker_events.send(WorkerEvent::Progress {
-                                id,
-                                progress,
-                            });
+                            let _ = worker_events.send(WorkerEvent::Progress { id, progress });
                         },
                     )
                     .map_err(|error| {
                         let retryable = error.is_retryable();
                         (error.to_string(), retryable)
                     });
-                    let _ = worker_events.send(WorkerEvent::Finished {
-                        id,
-                        result,
-                    });
+                    let _ = worker_events.send(WorkerEvent::Finished { id, result });
                 });
             match worker {
                 Ok(join_handle) => {
@@ -837,11 +837,7 @@ impl QueueManager {
         Ok(())
     }
 
-    fn change_inactive_state(
-        &mut self,
-        id: i64,
-        state: DownloadState,
-    ) -> Result<(), QueueError> {
+    fn change_inactive_state(&mut self, id: i64, state: DownloadState) -> Result<(), QueueError> {
         let retry_count = self.retry_count(id);
         self.change_state(id, state, retry_count, None)
     }
@@ -855,7 +851,9 @@ impl QueueManager {
     ) -> Result<(), QueueError> {
         self.store.set_state(id, state, retry_count, error)?;
         let Some(entry) = self.downloads.iter_mut().find(|entry| entry.id == id) else {
-            return Err(QueueError::Invalid(format!("Download {id} no longer exists.")));
+            return Err(QueueError::Invalid(format!(
+                "Download {id} no longer exists."
+            )));
         };
         entry.state = state;
         entry.retry_count = retry_count;
@@ -885,7 +883,9 @@ impl QueueManager {
             ));
         }
         let Some(entry) = self.downloads.iter().find(|entry| entry.id == id) else {
-            return Err(QueueError::Invalid(format!("Download {id} no longer exists.")));
+            return Err(QueueError::Invalid(format!(
+                "Download {id} no longer exists."
+            )));
         };
         let partial_path = partial_download_path(&entry.destination)
             .map_err(|error| QueueError::Invalid(error.to_string()))?;
@@ -968,11 +968,7 @@ mod tests {
         let database_path = directory.path().join("queue.sqlite3");
         let mut store = Store::open(&database_path).unwrap();
         let entry = store
-            .insert(
-                "https://example.com/file.bin",
-                Path::new("file.bin"),
-                None,
-            )
+            .insert("https://example.com/file.bin", Path::new("file.bin"), None)
             .unwrap();
         store
             .set_state(entry.id, DownloadState::Downloading, 0, None)
