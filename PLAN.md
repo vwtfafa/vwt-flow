@@ -33,21 +33,21 @@ BitTorrent as a separate module only after the direct-download core is stable.
 - [x] Add an application entry point and a minimal runnable build.
 - [x] Accept and validate HTTP and HTTPS download URLs.
 - [x] Download a file to a user-selected destination.
-- [ ] Report per-download progress, speed, and estimated time remaining.
-- [ ] Support pause and resume when the server supports HTTP range requests.
-- [ ] Recover safely when a server does not support resuming.
-- [ ] Add cancellation, timeouts, and configurable retry behavior.
-- [ ] Add a queue with configurable concurrency and bandwidth limits.
-- [ ] Persist queue state so downloads can continue after restarting the app.
-- [ ] Verify file integrity when a trusted checksum is provided.
+- [x] Report per-download progress, speed, and estimated time remaining.
+- [x] Support pause and resume when the server supports HTTP range requests.
+- [x] Recover safely when a server does not support resuming.
+- [x] Add cancellation, timeouts, and configurable retry behavior.
+- [x] Add a queue with configurable concurrency and bandwidth limits.
+- [x] Persist queue state so downloads can continue after restarting the app.
+- [x] Verify file integrity when a trusted checksum is provided.
 
 ## Phase 3 — Desktop experience
 
 - [x] Add a window for entering or pasting download links.
-- [ ] Show queued, active, paused, completed, and failed downloads.
-- [ ] Add controls to pause, resume, cancel, retry, and remove downloads.
-- [ ] Add settings for the download folder, concurrency, and speed limits.
-- [ ] Show useful error details without exposing sensitive information.
+- [x] Show queued, active, paused, completed, and failed downloads.
+- [x] Add controls to pause, resume, cancel, retry, and remove downloads.
+- [x] Add settings for concurrency and speed limits; choose a destination per download.
+- [x] Show useful error details without exposing sensitive information.
 
 ## Phase 4 — Link-management features
 
