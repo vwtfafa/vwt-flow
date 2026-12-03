@@ -1,7 +1,8 @@
 # BitTorrent Engine Evaluation
 
-Evaluated on 2026-12-03 for the Phase 5 decision. No torrent dependency has
-been added.
+Evaluated on 2026-12-03 for the Phase 5 decision. `librqbit` 9.1.0 is now
+pinned in the experimental `vwt-torrent` adapter for an initial integration
+spike; this is not yet a release-engine commitment.
 
 ## Candidates
 
@@ -12,13 +13,12 @@ been added.
 
 ## Recommendation
 
-Use `librqbit` as the first integration-spike candidate because it is published,
-has an explicit Apache-2.0 license, and exposes the session, magnet, control,
-file-selection, and rate-limit APIs needed for an initial torrent queue.
-Before selecting it permanently, verify the exact v1/v2 requirements, its
-transitive license set, and runtime compatibility in an isolated CI spike.
-Revisit `fbt-lib` if v2/hybrid support becomes a release requirement and it
-publishes a stable crate compatible with the project's MSRV.
+The first prototype uses `librqbit` because it is published, has an explicit
+Apache-2.0 license, and exposes the session, magnet, control, file-selection,
+and rate-limit APIs needed for an initial torrent queue. Keep it behind the
+isolated adapter until the runtime and Windows CI checks pass. Revisit
+`fbt-lib` if v2/hybrid support becomes a release requirement and it publishes
+a stable crate compatible with the project's MSRV.
 
 Do not enable optional HTTP APIs, UPnP, mDNS, or automatic port mapping merely
 by embedding a library. Torrent networking should be a separate, user-visible
@@ -47,10 +47,27 @@ feature with documented listening, DHT, upload, privacy, and shutdown behavior.
 - Do not claim BitTorrent v2 or hybrid support until protocol tests confirm it;
   the reviewed public API documentation confirms v1, not v2.
 
-The first implementation spike should verify Windows CI, the complete
-transitive license set, runtime/shutdown behavior, and whether upload can be
-disabled reliably. Until those checks pass, this remains an architecture
-decision, not a dependency or feature commitment.
+## Initial adapter status
+
+The prototype pins `librqbit` 9.1.0 with default features disabled and its
+`rust-tls` feature enabled. It does not enable the optional HTTP API or the
+`disable-upload` feature. The VWT adapter currently supports local torrent
+files and v1 BTIH magnets, per-torrent pause/resume/removal/file selection,
+snapshots, and session-wide rate limits. It disables the peer listener, local
+service discovery, DHT persistence, and torrent-session persistence. DHT and
+tracker use are enabled by default, and active torrents may upload to connected
+peers. The adapter is not yet connected to the desktop UI and does not provide
+a persistent VWT queue, startup recovery, or per-torrent priorities.
+
+A manifest-license scan of the 115 newly introduced normal dependencies across
+target platforms found declared MIT, Apache-2.0, BSD, ISC, Zlib, Unlicense,
+and BSL-1.0 (Boost Software License) choices. `r-efi` also declares an
+LGPL-2.1-or-later alternative alongside MIT and Apache-2.0 choices. This scan
+records SPDX expressions, not a review of every upstream copyright notice.
+
+The adapter still needs compilation, focused tests, Windows CI, and a review of
+runtime/shutdown behavior before release adoption. Local builds and tests have
+not been run.
 
 ## Sources
 
