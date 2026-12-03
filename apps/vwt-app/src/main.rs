@@ -6,9 +6,8 @@ use vwt_core::{
 };
 
 fn main() -> eframe::Result {
-    let queue = database_path().and_then(|path| {
-        DownloadQueue::open(&path).map_err(|error| error.to_string())
-    });
+    let queue = database_path()
+        .and_then(|path| DownloadQueue::open(&path).map_err(|error| error.to_string()));
     let options = eframe::NativeOptions::default();
     eframe::run_native(
         "VWT Flow",
