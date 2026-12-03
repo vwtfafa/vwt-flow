@@ -180,7 +180,6 @@ pub enum DownloadError {
     InvalidChecksum,
     ChecksumMismatch { expected: String, actual: String },
     Request(reqwest::Error),
-    ResponseRead(io::Error),
     HttpStatus(StatusCode),
     InvalidRangeResponse,
     Io(io::Error),
@@ -366,10 +365,6 @@ async fn download_with_control_async(
         return Err(DownloadError::DestinationAlreadyExists);
     }
 
-    let parent = destination
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(READ_TIMEOUT)
