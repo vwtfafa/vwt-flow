@@ -31,8 +31,8 @@ BitTorrent as a separate module only after the direct-download core is stable.
 ## Phase 2 — Direct-download engine
 
 - [x] Add an application entry point and a minimal runnable build.
-- [ ] Accept and validate HTTP and HTTPS download URLs.
-- [ ] Download a file to a user-selected destination.
+- [x] Accept and validate HTTP and HTTPS download URLs.
+- [x] Download a file to a user-selected destination.
 - [ ] Report per-download progress, speed, and estimated time remaining.
 - [ ] Support pause and resume when the server supports HTTP range requests.
 - [ ] Recover safely when a server does not support resuming.
@@ -43,7 +43,7 @@ BitTorrent as a separate module only after the direct-download core is stable.
 
 ## Phase 3 — Desktop experience
 
-- [ ] Add a window for entering or pasting download links.
+- [x] Add a window for entering or pasting download links.
 - [ ] Show queued, active, paused, completed, and failed downloads.
 - [ ] Add controls to pause, resume, cancel, retry, and remove downloads.
 - [ ] Add settings for the download folder, concurrency, and speed limits.
