@@ -12,33 +12,37 @@ archive extraction are out of scope.
 
 ## User flows
 
-1. Paste an HTTP or HTTPS URL into the app and choose a destination.
+1. Paste an HTTP or HTTPS URL into the app, optionally enter a trusted SHA-256
+   checksum, and choose a destination.
 2. Add the file to the queue and see its status and transfer progress.
 3. Pause, resume, or cancel an active download.
 4. Close and reopen the app without losing queued or completed items.
 5. Retry a failed download and see a useful explanation if it fails again.
+6. Configure concurrent downloads, automatic retries, and an optional global
+   bandwidth limit.
 
 ## Download states
 
 - `Queued`: accepted and waiting for an available worker.
-- `Probing`: checking the server response and whether range requests are supported.
 - `Downloading`: transferring bytes to a temporary file.
 - `Paused`: stopped by the user and eligible to resume.
 - `Completed`: finished and moved to its final destination.
 - `Failed`: stopped after an error; the reason is retained for the user.
 - `Cancelled`: explicitly stopped by the user.
 
-Only downloads whose server supports byte ranges may resume from their previous
-offset. If a partial transfer cannot safely resume, restart it rather than
-append bytes to an invalid file.
+Downloads resume from their previous offset when the server supports byte
+ranges. If the server ignores a range request or returns an invalid range,
+restart the partial transfer instead of appending to invalid data.
 
 ## Storage and error handling
 
-- Default download destination: the current user's Downloads folder.
+- Download destination: selected by the user for each queued file.
 - Queue and settings: a versioned SQLite database in the per-user application
   data directory.
-- Partial files: stored beside their final destination so finalization can use
-  a same-volume rename.
+- Partial files: stored beside their final destination; existing destination
+  files are never overwritten.
+- SHA-256: optional; a provided checksum must match before the file is finalized.
+- Bandwidth limit: global across active downloads; zero means unlimited.
 - Never report a download as complete until the response and destination file
   have been finalized successfully.
 - Show actionable network and filesystem errors; do not silently discard failed
