@@ -37,7 +37,8 @@ desktop UI. See [MVP.md](docs/MVP.md) for scope and [PLAN.md](PLAN.md) for the
 roadmap. The planned host-specific resolver boundary is described in
 [EXTENSIONS.md](docs/EXTENSIONS.md). See
 [TORRENT_ENGINE_EVALUATION.md](docs/TORRENT_ENGINE_EVALUATION.md) for the
-Phase 5 engine comparison.
+Phase 5 engine comparison and [ARCHIVE_FEATURE_EVALUATION.md](docs/ARCHIVE_FEATURE_EVALUATION.md)
+for the optional archive assessment.
 
 ## License
 
