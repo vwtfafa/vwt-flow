@@ -24,10 +24,41 @@ Do not enable optional HTTP APIs, UPnP, mDNS, or automatic port mapping merely
 by embedding a library. Torrent networking should be a separate, user-visible
 feature with documented listening, DHT, upload, privacy, and shutdown behavior.
 
+## Proposed integration boundary
+
+- Add a `vwt-torrent` workspace crate that alone depends on `librqbit`.
+- Keep `vwt-core` HTTP(S)-only. The desktop app sends commands to the torrent
+  adapter and consumes VWT-owned snapshots; it must not expose `librqbit` types
+  or hold its session directly.
+- Keep torrent session persistence and data separate from the direct-download
+  SQLite queue. Persist VWT queue metadata independently from the engine's
+  fast-resume/session files.
+- Start the torrent session only after an explicit user action. Configure
+  UPnP forwarding off and local service discovery off; make DHT and tracker
+  behavior visible in the torrent settings because they disclose network
+  activity to peers and trackers.
+- Treat upload and seeding behavior as a release-blocking decision: the
+  library documents fast resume and requires overwrite permission to resume or
+  seed existing data. Verify that VWT can honor a user's seeding choice across
+  completion and restart before enabling automatic resume.
+- Use the library's per-torrent pause/resume and file-selection APIs behind
+  adapter commands. Keep queue ordering and priorities in VWT-owned state
+  rather than coupling the direct-download scheduler to torrent internals.
+- Do not claim BitTorrent v2 or hybrid support until protocol tests confirm it;
+  the reviewed public API documentation confirms v1, not v2.
+
+The first implementation spike should verify Windows CI, the complete
+transitive license set, runtime/shutdown behavior, and whether upload can be
+disabled reliably. Until those checks pass, this remains an architecture
+decision, not a dependency or feature commitment.
+
 ## Sources
 
 - [librqbit 9.1.0 on crates.io](https://crates.io/crates/librqbit)
 - [librqbit 9.1.0 API documentation](https://docs.rs/librqbit/9.1.0/librqbit/)
+- [librqbit session options](https://docs.rs/librqbit/9.1.0/librqbit/struct.SessionOptions.html)
+- [librqbit torrent options](https://docs.rs/librqbit/9.1.0/librqbit/struct.AddTorrentOptions.html)
+- [librqbit session API](https://docs.rs/librqbit/9.1.0/librqbit/struct.Session.html)
 - [librqbit supported BEPs and features](https://github.com/ikatson/rqbit#features-not-exhaustive)
 - [librqbit license](https://github.com/ikatson/rqbit/blob/main/LICENSE)
 - [fbt-lib repository and README](https://github.com/featherbitplatform/fbt-lib)
