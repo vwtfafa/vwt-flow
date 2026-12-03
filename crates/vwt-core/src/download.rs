@@ -31,10 +31,7 @@ pub struct DownloadProgress {
 
 #[test]
 fn computes_eta_only_when_size_and_speed_are_known() {
-    assert_eq!(
-        make_progress(500, Some(1_000), 100).eta_seconds,
-        Some(5)
-    );
+    assert_eq!(make_progress(500, Some(1_000), 100).eta_seconds, Some(5));
     assert_eq!(make_progress(500, None, 100).eta_seconds, None);
     assert_eq!(make_progress(500, Some(1_000), 0).eta_seconds, None);
 }
@@ -222,7 +219,11 @@ impl fmt::Display for DownloadError {
                 formatter.write_str("The destination file already exists; it was not overwritten.")
             }
             Self::InvalidPartialFile(path) => {
-                write!(formatter, "The partial download is not a regular file: {}", path.display())
+                write!(
+                    formatter,
+                    "The partial download is not a regular file: {}",
+                    path.display()
+                )
             }
             Self::InvalidChecksum => {
                 formatter.write_str("SHA-256 checksums must contain exactly 64 hexadecimal digits.")
@@ -243,7 +244,10 @@ impl fmt::Display for DownloadError {
             }
             Self::Io(error) => write!(formatter, "A local file operation failed: {error}"),
             Self::Finalize(error) => {
-                write!(formatter, "Could not safely finalize the downloaded file: {error}")
+                write!(
+                    formatter,
+                    "Could not safely finalize the downloaded file: {error}"
+                )
             }
         }
     }
@@ -377,13 +381,11 @@ pub fn download_with_control(
 
         let bytes_read = match response.read(&mut buffer) {
             Ok(bytes_read) => bytes_read,
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-                match control.reason() {
-                    StopReason::Pause => return Ok(DownloadOutcome::Paused),
-                    StopReason::Cancel => return Ok(DownloadOutcome::Cancelled),
-                    StopReason::Running => return Err(DownloadError::ResponseRead(error)),
-                }
-            }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => match control.reason() {
+                StopReason::Pause => return Ok(DownloadOutcome::Paused),
+                StopReason::Cancel => return Ok(DownloadOutcome::Cancelled),
+                StopReason::Running => return Err(DownloadError::ResponseRead(error)),
+            },
             Err(error) => return Err(DownloadError::ResponseRead(error)),
         };
         if bytes_read == 0 {
@@ -400,11 +402,7 @@ pub fn download_with_control(
         let elapsed = interval_start.elapsed();
         if elapsed >= PROGRESS_INTERVAL {
             last_speed = (interval_bytes as f64 / elapsed.as_secs_f64()) as u64;
-            on_progress(make_progress(
-                downloaded_bytes,
-                total_bytes,
-                last_speed,
-            ));
+            on_progress(make_progress(downloaded_bytes, total_bytes, last_speed));
             interval_start = Instant::now();
             interval_bytes = 0;
         }
@@ -557,7 +555,11 @@ fn open_response(
 }
 
 fn parse_content_range(response: &reqwest::blocking::Response) -> Option<(u64, Option<u64>)> {
-    let value = response.headers().get(header::CONTENT_RANGE)?.to_str().ok()?;
+    let value = response
+        .headers()
+        .get(header::CONTENT_RANGE)?
+        .to_str()
+        .ok()?;
     let range = value.strip_prefix("bytes ")?;
     let (range, total) = range.split_once('/')?;
     let (start, _) = range.split_once('-')?;
@@ -647,15 +649,11 @@ mod tests {
         let control = DownloadControl::default();
         let limiter = BandwidthLimiter::new(0);
 
-        let result = download_with_control(
-            &url,
-            &destination,
-            None,
-            &control,
-            &limiter,
-            |update| progress.push(update),
-        )
-        .unwrap();
+        let result =
+            download_with_control(&url, &destination, None, &control, &limiter, |update| {
+                progress.push(update)
+            })
+            .unwrap();
         server.join().unwrap();
 
         let DownloadOutcome::Completed(summary) = result else {
@@ -710,9 +708,15 @@ mod tests {
         let limiter = BandwidthLimiter::new(0);
         let checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-        let result =
-            download_with_control(&url, &destination, Some(checksum), &control, &limiter, |_| {})
-                .unwrap();
+        let result = download_with_control(
+            &url,
+            &destination,
+            Some(checksum),
+            &control,
+            &limiter,
+            |_| {},
+        )
+        .unwrap();
         server.join().unwrap();
 
         assert!(matches!(result, DownloadOutcome::Completed(_)));
@@ -775,11 +779,7 @@ mod tests {
         assert_eq!(fs::read(destination).unwrap(), b"keep this");
     }
 
-    fn serve_response(
-        status: &str,
-        headers: &[&str],
-        body: &[u8],
-    ) -> (String, JoinHandle<()>) {
+    fn serve_response(status: &str, headers: &[&str], body: &[u8]) -> (String, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut response = format!(
