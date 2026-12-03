@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/vwt-core"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/vwtfafa/vwt-flow"
+rust-version = "1.85"
