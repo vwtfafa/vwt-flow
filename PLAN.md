@@ -60,7 +60,8 @@ BitTorrent as a separate module only after the direct-download core is stable.
 ## Phase 5 — BitTorrent module
 
 - [x] Evaluate maintained Rust libraries, protocol coverage, and licenses.
-- [ ] Keep torrent functionality isolated from the direct-download engine.
+- [x] Define an adapter boundary that keeps planned torrent support separate from the direct-download core.
+- [ ] Implement torrent support in a separate adapter crate.
 - [ ] Support opening torrent files and magnet links.
 - [ ] Add torrent queueing, pause/resume, and per-torrent priorities.
 - [ ] Add file selection, upload/download limits, and seeding controls.
