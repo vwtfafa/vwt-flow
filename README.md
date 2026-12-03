@@ -4,9 +4,11 @@ VWT Flow is an open-source download manager written in Rust. It starts with
 direct HTTP/HTTPS downloads, with a separate torrent module planned for a
 later phase.
 
-> **Project status:** Early development. The app can download one HTTP/HTTPS
-> file at a time and show transfer progress. Queue management, pause/resume,
-> and persistent download history are not implemented yet.
+> **Project status:** Early development. The app supports a persistent queue
+> of direct HTTP/HTTPS downloads, resumable transfers, pause/resume/cancel,
+> retries, progress, speed and ETA reporting, optional SHA-256 verification,
+> configurable concurrency and bandwidth limits, and SQLite-backed history.
+> BitTorrent support is planned for a later phase.
 
 ## Development
 
@@ -24,7 +26,9 @@ Start the desktop app with:
 cargo run -p vwt-app
 ```
 
-Enter an HTTP or HTTPS URL, select a destination file, and start the download.
+Enter an HTTP or HTTPS URL, optionally provide its SHA-256 checksum, select a
+destination file, and add it to the queue. Transfers resume when the server
+supports byte ranges; if it does not, VWT Flow safely starts the transfer over.
 The workspace contains the `vwt-core` download library and the `vwt-app`
 desktop UI. See [MVP.md](docs/MVP.md) for scope and [PLAN.md](PLAN.md) for the
 roadmap.
