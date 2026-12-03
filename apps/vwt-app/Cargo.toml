@@ -1,0 +1,12 @@
+[package]
+name = "vwt-app"
+version = "0.1.0"
+description = "Desktop application for VWT Flow"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+eframe = "0.38"
+vwt-core = { path = "../../crates/vwt-core" }
