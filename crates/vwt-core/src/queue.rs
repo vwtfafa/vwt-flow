@@ -8,11 +8,8 @@ use std::{
     error::Error,
     fmt, fs, io,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
-    },
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    sync::Arc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -599,7 +596,7 @@ impl QueueManager {
             }
 
             if self.shutting_down {
-                self.cancel_workers();
+                self.pause_workers();
             } else if let Err(error) = self.start_ready_downloads() {
                 self.publish_error(error.to_string());
             }
