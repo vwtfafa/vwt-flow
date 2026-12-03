@@ -25,6 +25,8 @@ pub enum TorrentError {
     InvalidMagnet,
     #[error("torrent {0:?} was not found")]
     NotFound(TorrentId),
+    #[error("torrent metadata is not available yet")]
+    MetadataUnavailable,
     #[error("torrent identifier cannot be represented on this platform")]
     InvalidTorrentId,
     #[error("torrent engine did not return a managed torrent")]
@@ -183,7 +185,7 @@ impl TorrentEngine {
         self.session.with_torrents(|torrents| {
             torrents
                 .map(|(id, torrent)| snapshot(id, torrent.as_ref()))
-                .collect()
+                .collect::<Result<Vec<_>, _>>()
         })
     }
 
@@ -193,21 +195,23 @@ impl TorrentEngine {
             .only_files()
             .map(|indices| indices.into_iter().collect::<HashSet<_>>());
 
-        Ok(torrent.with_metadata(|metadata| {
-            metadata
-                .file_infos
-                .iter()
-                .enumerate()
-                .map(|(index, file)| TorrentFileSnapshot {
-                    index,
-                    relative_path: file.relative_filename.to_string_lossy().into_owned(),
-                    size_bytes: file.len,
-                    selected: selected
-                        .as_ref()
-                        .is_none_or(|indices| indices.contains(&index)),
-                })
-                .collect()
-        })?)
+        torrent
+            .with_metadata(|metadata| {
+                metadata
+                    .file_infos
+                    .iter()
+                    .enumerate()
+                    .map(|(index, file)| TorrentFileSnapshot {
+                        index,
+                        relative_path: file.relative_filename.to_string_lossy().into_owned(),
+                        size_bytes: file.len,
+                        selected: selected
+                            .as_ref()
+                            .is_none_or(|indices| indices.contains(&index)),
+                    })
+                    .collect()
+            })
+            .map_err(|_| TorrentError::MetadataUnavailable)
     }
 
     pub async fn set_selected_files(
@@ -216,7 +220,7 @@ impl TorrentEngine {
         selected_files: Vec<usize>,
     ) -> Result<(), TorrentError> {
         let torrent = self.get_torrent(id)?;
-        let selected_files = selected_files.into_iter().collect();
+        let selected_files: HashSet<usize> = selected_files.into_iter().collect();
         self.session
             .update_only_files(&torrent, &selected_files)
             .await?;
@@ -311,8 +315,12 @@ fn is_supported_v1_hash(hash: &str) -> bool {
     (hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
         || (hash.len() == 32
             && hash.bytes().all(|byte| {
-                byte.is_ascii_uppercase()
-                    || byte.is_ascii_lowercase()
+                let byte = byte.to_ascii_uppercase();
+                (b'A'..=b'H').contains(&byte)
+                    || (b'J'..=b'K').contains(&byte)
+                    || (b'M'..=b'N').contains(&byte)
+                    || (b'P'..=b'T').contains(&byte)
+                    || (b'V'..=b'Z').contains(&byte)
                     || (b'2'..=b'7').contains(&byte)
             }))
 }
@@ -327,7 +335,7 @@ mod tests {
             validate_magnet("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").is_ok()
         );
         assert!(
-            validate_magnet("magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&dn=example")
+            validate_magnet("magnet:?xt=urn:btih:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&dn=example")
                 .is_ok()
         );
     }
@@ -348,6 +356,10 @@ mod tests {
     fn rejects_malformed_v1_hashes() {
         assert!(matches!(
             validate_magnet("magnet:?xt=urn:btih:not-a-hash"),
+            Err(TorrentError::InvalidMagnet)
+        ));
+        assert!(matches!(
+            validate_magnet("magnet:?xt=urn:btih:IBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"),
             Err(TorrentError::InvalidMagnet)
         ));
     }
