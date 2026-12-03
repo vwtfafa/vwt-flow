@@ -22,15 +22,15 @@ BitTorrent as a separate module only after the direct-download core is stable.
 
 ## Phase 1 — Define the MVP
 
-- [ ] Write down the first-release scope and key user flows.
-- [ ] Choose the desktop UI approach and document the decision.
-- [ ] Define supported Windows versions and the initial storage locations.
-- [ ] Define download states, error reporting, and queue persistence.
-- [ ] Set project conventions for dependencies, testing, and releases.
+- [x] Write down the first-release scope and key user flows.
+- [x] Choose the desktop UI approach and document the decision.
+- [x] Define supported Windows versions and the initial storage locations.
+- [x] Define download states, error reporting, and queue persistence.
+- [x] Set project conventions for dependencies, testing, and releases.
 
 ## Phase 2 — Direct-download engine
 
-- [ ] Add an application entry point and a minimal runnable build.
+- [x] Add an application entry point and a minimal runnable build.
 - [ ] Accept and validate HTTP and HTTPS download URLs.
 - [ ] Download a file to a user-selected destination.
 - [ ] Report per-download progress, speed, and estimated time remaining.
