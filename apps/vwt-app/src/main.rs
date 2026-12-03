@@ -147,13 +147,10 @@ impl eframe::App for VwtApp {
                 if let Some(total_bytes) = progress.total_bytes.filter(|total| *total > 0) {
                     let fraction =
                         (progress.downloaded_bytes as f64 / total_bytes as f64).clamp(0.0, 1.0);
-                    ui.add(
-                        egui::ProgressBar::new(fraction as f32)
-                            .text(format!(
-                                "{} / {} bytes",
-                                progress.downloaded_bytes, total_bytes
-                            )),
-                    );
+                    ui.add(egui::ProgressBar::new(fraction as f32).text(format!(
+                        "{} / {} bytes",
+                        progress.downloaded_bytes, total_bytes
+                    )));
                 } else {
                     ui.label(format!("{} bytes downloaded", progress.downloaded_bytes));
                 }
