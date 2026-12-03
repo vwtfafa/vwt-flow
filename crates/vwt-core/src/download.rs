@@ -29,6 +29,53 @@ pub struct DownloadProgress {
     pub eta_seconds: Option<u64>,
 }
 
+#[test]
+fn computes_eta_only_when_size_and_speed_are_known() {
+    assert_eq!(
+        make_progress(500, Some(1_000), 100).eta_seconds,
+        Some(5)
+    );
+    assert_eq!(make_progress(500, None, 100).eta_seconds, None);
+    assert_eq!(make_progress(500, Some(1_000), 0).eta_seconds, None);
+}
+
+#[test]
+fn preexisting_pause_and_cancel_controls_stop_before_network_io() {
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("file.bin");
+    let limiter = BandwidthLimiter::new(0);
+    let pause = DownloadControl::default();
+    pause.pause();
+    let cancel = DownloadControl::default();
+    cancel.cancel();
+
+    assert_eq!(
+        download_with_control(
+            "https://example.com/file.bin",
+            &destination,
+            None,
+            &pause,
+            &limiter,
+            |_| {},
+        )
+        .unwrap(),
+        DownloadOutcome::Paused
+    );
+    assert_eq!(
+        download_with_control(
+            "https://example.com/file.bin",
+            &destination,
+            None,
+            &cancel,
+            &limiter,
+            |_| {},
+        )
+        .unwrap(),
+        DownloadOutcome::Cancelled
+    );
+    assert!(!destination.exists());
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadSummary {
     pub destination: PathBuf,
@@ -112,11 +159,15 @@ impl BandwidthLimiter {
         *next_available_at = start + duration;
         drop(next_available_at);
 
-        while Instant::now() < start + duration {
+        let deadline = start + duration;
+        while Instant::now() < deadline {
             if control.reason() != StopReason::Running {
                 return;
             }
-            thread::sleep((start + duration - Instant::now()).min(READ_TIMEOUT));
+            let now = Instant::now();
+            if now < deadline {
+                thread::sleep((deadline - now).min(READ_TIMEOUT));
+            }
         }
     }
 }
@@ -280,6 +331,10 @@ pub fn download_with_control(
     let url = parse_download_url(input)?;
     let expected_sha256 = expected_sha256.map(validate_sha256).transpose()?;
     let partial_path = partial_download_path(destination)?;
+
+    if control.reason() != StopReason::Running {
+        return Ok(outcome_for_stop(control.reason()));
+    }
 
     if destination.try_exists().map_err(DownloadError::Io)? {
         return Err(DownloadError::DestinationAlreadyExists);
@@ -464,7 +519,8 @@ fn open_response(
             }
         } else if response.status() == StatusCode::OK {
             partial_file.set_len(0).map_err(DownloadError::Io)?;
-            return Ok((response, 0, response_length_from_response(&response)));
+            let total = response.content_length();
+            return Ok((response, 0, total));
         } else if response.status() != StatusCode::RANGE_NOT_SATISFIABLE
             && !response.status().is_success()
         {
@@ -487,15 +543,17 @@ fn open_response(
         return Err(DownloadError::HttpStatus(response.status()));
     }
     let total = if response.status() == StatusCode::PARTIAL_CONTENT {
-        parse_content_range(&response).and_then(|(_, total)| total)
+        let Some((range_start, total)) = parse_content_range(&response) else {
+            return Err(DownloadError::InvalidRangeResponse);
+        };
+        if range_start != 0 {
+            return Err(DownloadError::InvalidRangeResponse);
+        }
+        total
     } else {
         response.content_length()
     };
     Ok((response, 0, total))
-}
-
-fn response_length_from_response(response: &reqwest::blocking::Response) -> Option<u64> {
-    response.content_length()
 }
 
 fn parse_content_range(response: &reqwest::blocking::Response) -> Option<(u64, Option<u64>)> {
