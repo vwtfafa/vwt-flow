@@ -138,9 +138,10 @@ impl TorrentEngine {
 
         let mut session_options = SessionOptions::default();
         if settings.dht_enabled {
-            let mut dht = DhtSessionConfig::default();
-            dht.persistence = None;
-            session_options.dht = Some(dht);
+            session_options.dht = Some(DhtSessionConfig {
+                persistence: None,
+                ..DhtSessionConfig::default()
+            });
         } else {
             session_options.dht = None;
         }
