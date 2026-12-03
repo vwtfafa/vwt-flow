@@ -930,6 +930,10 @@ impl QueueManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
 
     #[test]
     fn persists_settings_and_downloads_across_reopening() {
@@ -996,5 +1000,73 @@ mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn queue_downloads_a_file_and_persists_its_completed_state() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = b"queued download";
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 512];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let bytes_read = stream.read(&mut buffer).unwrap();
+                assert_ne!(bytes_read, 0, "client closed before sending HTTP headers");
+                request.extend_from_slice(&buffer[..bytes_read]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+        });
+
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("queue.sqlite3");
+        let destination = directory.path().join("download.bin");
+        let queue = DownloadQueue::open(&database_path).unwrap();
+        queue
+            .add(&format!("http://{address}/file.bin"), &destination, None)
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let completed = loop {
+            assert!(Instant::now() < deadline, "download did not complete");
+            match queue.try_recv_event() {
+                Ok(QueueEvent::Snapshot { downloads, .. }) => {
+                    if let Some(entry) = downloads
+                        .into_iter()
+                        .find(|entry| entry.destination == destination)
+                    {
+                        if entry.state == DownloadState::Completed {
+                            break entry;
+                        }
+                        assert_ne!(
+                            entry.state,
+                            DownloadState::Failed,
+                            "download failed: {:?}",
+                            entry.error
+                        );
+                    }
+                }
+                Ok(QueueEvent::Error(error)) => panic!("queue error: {error}"),
+                Err(TryRecvError::Disconnected) => panic!("queue stopped unexpectedly"),
+                Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        assert_eq!(completed.progress.downloaded_bytes, body.len() as u64);
+        assert_eq!(fs::read(&destination).unwrap(), body);
+        drop(queue);
+        server.join().unwrap();
+
+        let mut store = Store::open(&database_path).unwrap();
+        let downloads = store.load_downloads().unwrap();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].state, DownloadState::Completed);
+        assert_eq!(downloads[0].progress.downloaded_bytes, body.len() as u64);
     }
 }
