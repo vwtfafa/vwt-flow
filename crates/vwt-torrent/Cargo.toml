@@ -1,0 +1,14 @@
+[package]
+name = "vwt-torrent"
+version = "0.1.0"
+description = "Isolated BitTorrent adapter for VWT Flow"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0"
+librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
+thiserror = "2.0"
+url = "2.5"
