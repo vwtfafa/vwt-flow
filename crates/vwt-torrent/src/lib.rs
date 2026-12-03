@@ -15,7 +15,7 @@ mod worker;
 
 pub use worker::{TorrentRequest, TorrentResponse, TorrentWorker, TorrentWorkerEvent};
 
-use std::{collections::HashSet, num::NonZeroU32, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, fmt::Write as _, num::NonZeroU32, path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use librqbit::{
@@ -291,10 +291,11 @@ fn snapshot(id: usize, torrent: &ManagedTorrent) -> Result<TorrentSnapshot, Torr
         TorrentStatsState::Error => TorrentState::Error,
     };
 
+    let info_hash = torrent.info_hash();
     Ok(TorrentSnapshot {
         id: TorrentId::from_engine_id(id)?,
         name: torrent.name(),
-        info_hash: torrent.info_hash().to_string(),
+        info_hash: format_info_hash(&info_hash.0),
         state,
         downloaded_bytes: stats.progress_bytes,
         uploaded_bytes: stats.uploaded_bytes,
@@ -302,6 +303,14 @@ fn snapshot(id: usize, torrent: &ManagedTorrent) -> Result<TorrentSnapshot, Torr
         output_directory: torrent.output_folder().to_path_buf(),
         error: stats.error,
     })
+}
+
+fn format_info_hash(bytes: &[u8]) -> String {
+    let mut formatted = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut formatted, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    formatted
 }
 
 fn validate_magnet(magnet: &str) -> Result<(), TorrentError> {
@@ -336,7 +345,12 @@ fn is_supported_v1_hash(hash: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{TorrentError, validate_magnet};
+    use super::{TorrentError, format_info_hash, validate_magnet};
+
+    #[test]
+    fn formats_info_hash_as_lowercase_hex() {
+        assert_eq!(format_info_hash(&[0x00, 0x0f, 0xab, 0xff]), "000fabff");
+    }
 
     #[test]
     fn accepts_v1_hex_and_base32_magnets() {
