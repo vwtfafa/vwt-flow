@@ -17,7 +17,7 @@ use std::{
 const BUFFER_SIZE: usize = 64 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const READ_TIMEOUT: Duration = Duration::from_millis(500);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const READ_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_RUNNING: u8 = 0;
 const STOP_PAUSE: u8 = 1;
@@ -373,7 +373,7 @@ async fn download_with_control_async(
     }
 
     let client = Client::builder()
-        .connect_timeout(Duration::from_secs(15))
+        .connect_timeout(REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .map_err(|error| DownloadError::Request(error.without_url()))?;
@@ -598,6 +598,9 @@ async fn send_request(
                 return Err(DownloadError::NetworkTimeout);
             }
             Err(_) => {}
+            Ok(Err(error)) if error.is_timeout() => {
+                return Err(DownloadError::NetworkTimeout);
+            }
             Ok(Err(error)) => {
                 return Err(DownloadError::Request(error.without_url()));
             }
