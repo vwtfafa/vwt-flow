@@ -14,9 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DATABASE_VERSION: i64 = 1;
+const DATABASE_VERSION: i64 = 2;
 const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 const MAX_RETRIES: u32 = 10;
+const MAX_PACKAGE_NAME_LENGTH: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadState {
@@ -70,6 +71,14 @@ pub struct DownloadEntry {
     pub expected_sha256: Option<String>,
     pub retry_count: u32,
     pub error: Option<String>,
+    pub package_id: Option<i64>,
+    pub package_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadPackage {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +123,7 @@ impl QueueSettings {
 pub enum QueueEvent {
     Snapshot {
         downloads: Vec<DownloadEntry>,
+        packages: Vec<DownloadPackage>,
         settings: QueueSettings,
     },
     Error(String),
@@ -176,10 +186,18 @@ impl DownloadQueue {
 
         let mut store = Store::open(database_path)?;
         let downloads = store.load_downloads()?;
+        let packages = store.load_packages()?;
         let settings = store.load_settings()?;
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mpsc::channel();
-        let manager = QueueManager::new(store, downloads, settings, command_receiver, event_sender);
+        let manager = QueueManager::new(
+            store,
+            downloads,
+            packages,
+            settings,
+            command_receiver,
+            event_sender,
+        );
         thread::Builder::new()
             .name("vwt-download-queue".to_owned())
             .spawn(move || manager.run())?;
@@ -195,6 +213,16 @@ impl DownloadQueue {
         url: &str,
         destination: &Path,
         expected_sha256: Option<&str>,
+    ) -> Result<(), QueueError> {
+        self.add_to_package(url, destination, expected_sha256, None)
+    }
+
+    pub fn add_to_package(
+        &self,
+        url: &str,
+        destination: &Path,
+        expected_sha256: Option<&str>,
+        package_id: Option<i64>,
     ) -> Result<(), QueueError> {
         let url = parse_download_url(url)
             .map_err(|error| QueueError::Invalid(error.to_string()))?
@@ -214,7 +242,21 @@ impl DownloadQueue {
             url,
             destination: destination.to_owned(),
             expected_sha256: checksum,
+            package_id,
         })
+    }
+
+    pub fn create_package(&self, name: &str) -> Result<(), QueueError> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_PACKAGE_NAME_LENGTH
+            || name.chars().any(char::is_control)
+        {
+            return Err(QueueError::Invalid(format!(
+                "Package names must contain 1-{MAX_PACKAGE_NAME_LENGTH} printable characters."
+            )));
+        }
+        self.send(Command::CreatePackage(name.to_owned()))
     }
 
     pub fn pause(&self, id: i64) -> Result<(), QueueError> {
@@ -263,7 +305,9 @@ enum Command {
         url: String,
         destination: PathBuf,
         expected_sha256: Option<String>,
+        package_id: Option<i64>,
     },
+    CreatePackage(String),
     Pause(i64),
     Resume(i64),
     Cancel(i64),
@@ -295,7 +339,7 @@ struct Store {
 
 impl Store {
     fn open(path: &Path) -> Result<Self, QueueError> {
-        let connection = Connection::open(path)?;
+        let mut connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > DATABASE_VERSION {
@@ -329,8 +373,21 @@ impl Store {
             );
             ",
         )?;
-        if version == 0 {
-            connection.pragma_update(None, "user_version", DATABASE_VERSION)?;
+        if version < 2 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS packages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                ALTER TABLE downloads
+                    ADD COLUMN package_id INTEGER REFERENCES packages(id);
+                ",
+            )?;
+            transaction.pragma_update(None, "user_version", DATABASE_VERSION)?;
+            transaction.commit()?;
         }
 
         Ok(Self { connection })
@@ -342,11 +399,27 @@ impl Store {
             [],
         )?;
         let mut statement = self.connection.prepare(
-            "SELECT id, url, destination, state, downloaded_bytes, total_bytes,
-                    speed_bytes_per_second, eta_seconds, expected_sha256, retry_count, error
-             FROM downloads ORDER BY id",
+            "SELECT d.id, d.url, d.destination, d.state, d.downloaded_bytes, d.total_bytes,
+                    d.speed_bytes_per_second, d.eta_seconds, d.expected_sha256, d.retry_count,
+                    d.error, d.package_id, p.name
+             FROM downloads d LEFT JOIN packages p ON p.id = d.package_id
+             ORDER BY d.id",
         )?;
         let rows = statement.query_map([], row_to_download)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(QueueError::from)
+    }
+
+    fn load_packages(&self) -> Result<Vec<DownloadPackage>, QueueError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name FROM packages ORDER BY name COLLATE NOCASE")?;
+        let rows = statement.query_map([], |row| {
+            Ok(DownloadPackage {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(QueueError::from)
     }
@@ -408,22 +481,39 @@ impl Store {
         url: &str,
         destination: &Path,
         expected_sha256: Option<&str>,
+        package_id: Option<i64>,
     ) -> Result<DownloadEntry, QueueError> {
         self.connection.execute(
-            "INSERT INTO downloads (url, destination, state, expected_sha256)
-             VALUES (?1, ?2, 'queued', ?3)",
-            params![url, destination.to_string_lossy().as_ref(), expected_sha256],
+            "INSERT INTO downloads (url, destination, state, expected_sha256, package_id)
+             VALUES (?1, ?2, 'queued', ?3, ?4)",
+            params![
+                url,
+                destination.to_string_lossy().as_ref(),
+                expected_sha256,
+                package_id
+            ],
         )?;
         let id = self.connection.last_insert_rowid();
         self.get(id)
     }
 
+    fn create_package(&mut self, name: &str) -> Result<DownloadPackage, QueueError> {
+        self.connection
+            .execute("INSERT INTO packages (name) VALUES (?1)", [name])?;
+        Ok(DownloadPackage {
+            id: self.connection.last_insert_rowid(),
+            name: name.to_owned(),
+        })
+    }
+
     fn get(&self, id: i64) -> Result<DownloadEntry, QueueError> {
         self.connection
             .query_row(
-                "SELECT id, url, destination, state, downloaded_bytes, total_bytes,
-                        speed_bytes_per_second, eta_seconds, expected_sha256, retry_count, error
-                 FROM downloads WHERE id = ?1",
+                "SELECT d.id, d.url, d.destination, d.state, d.downloaded_bytes, d.total_bytes,
+                        d.speed_bytes_per_second, d.eta_seconds, d.expected_sha256, d.retry_count,
+                        d.error, d.package_id, p.name
+                 FROM downloads d LEFT JOIN packages p ON p.id = d.package_id
+                 WHERE d.id = ?1",
                 [id],
                 row_to_download,
             )
@@ -513,6 +603,8 @@ fn row_to_download(row: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadEntry> {
             )
         })?,
         error: row.get(10)?,
+        package_id: row.get(11)?,
+        package_name: row.get(12)?,
     })
 }
 
@@ -529,6 +621,7 @@ fn nonnegative_integer(value: i64, column: usize) -> rusqlite::Result<u64> {
 struct QueueManager {
     store: Store,
     downloads: Vec<DownloadEntry>,
+    packages: Vec<DownloadPackage>,
     settings: QueueSettings,
     commands: Receiver<Command>,
     events: Sender<QueueEvent>,
@@ -546,6 +639,7 @@ impl QueueManager {
     fn new(
         store: Store,
         downloads: Vec<DownloadEntry>,
+        packages: Vec<DownloadPackage>,
         settings: QueueSettings,
         commands: Receiver<Command>,
         events: Sender<QueueEvent>,
@@ -554,6 +648,7 @@ impl QueueManager {
         Self {
             store,
             downloads,
+            packages,
             settings,
             commands,
             events,
@@ -620,11 +715,20 @@ impl QueueManager {
                 url,
                 destination,
                 expected_sha256,
+                package_id,
             } => {
-                let entry = self
-                    .store
-                    .insert(&url, &destination, expected_sha256.as_deref())?;
+                let entry = self.store.insert(
+                    &url,
+                    &destination,
+                    expected_sha256.as_deref(),
+                    package_id,
+                )?;
                 self.downloads.push(entry);
+                self.dirty = true;
+            }
+            Command::CreatePackage(name) => {
+                let package = self.store.create_package(&name)?;
+                self.packages.push(package);
                 self.dirty = true;
             }
             Command::Pause(id) => {
@@ -913,6 +1017,7 @@ impl QueueManager {
         self.events
             .send(QueueEvent::Snapshot {
                 downloads: self.downloads.clone(),
+                packages: self.packages.clone(),
                 settings: self.settings,
             })
             .map_err(|_| ())?;
@@ -951,6 +1056,7 @@ mod tests {
                 "https://example.com/archive.zip",
                 Path::new("archive.zip"),
                 None,
+                None,
             )
             .unwrap();
         drop(store);
@@ -969,7 +1075,12 @@ mod tests {
         let database_path = directory.path().join("queue.sqlite3");
         let mut store = Store::open(&database_path).unwrap();
         let entry = store
-            .insert("https://example.com/file.bin", Path::new("file.bin"), None)
+            .insert(
+                "https://example.com/file.bin",
+                Path::new("file.bin"),
+                None,
+                None,
+            )
             .unwrap();
         store
             .set_state(entry.id, DownloadState::Downloading, 0, None)
@@ -980,6 +1091,74 @@ mod tests {
         let downloads = reopened.load_downloads().unwrap();
 
         assert_eq!(downloads[0].state, DownloadState::Queued);
+    }
+
+    #[test]
+    fn persists_named_packages_and_download_membership() {
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("queue.sqlite3");
+        let mut store = Store::open(&database_path).unwrap();
+        let package = store.create_package("Course files").unwrap();
+        store
+            .insert(
+                "https://example.com/lecture.pdf",
+                Path::new("lecture.pdf"),
+                None,
+                Some(package.id),
+            )
+            .unwrap();
+        drop(store);
+
+        let mut reopened = Store::open(&database_path).unwrap();
+        let packages = reopened.load_packages().unwrap();
+        let downloads = reopened.load_downloads().unwrap();
+
+        assert_eq!(packages, vec![package]);
+        assert_eq!(downloads[0].package_id, Some(packages[0].id));
+        assert_eq!(downloads[0].package_name.as_deref(), Some("Course files"));
+    }
+
+    #[test]
+    fn migrates_existing_v1_queue_databases() {
+        let directory = tempfile::tempdir().unwrap();
+        let database_path = directory.path().join("queue.sqlite3");
+        let connection = Connection::open(&database_path).unwrap();
+        connection
+            .execute_batch(
+                "
+                CREATE TABLE downloads (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT NOT NULL,
+                    destination TEXT NOT NULL UNIQUE,
+                    state TEXT NOT NULL,
+                    downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                    total_bytes INTEGER,
+                    speed_bytes_per_second INTEGER NOT NULL DEFAULT 0,
+                    eta_seconds INTEGER,
+                    expected_sha256 TEXT,
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO downloads (url, destination, state)
+                    VALUES ('https://example.com/old.bin', 'old.bin', 'queued');
+                PRAGMA user_version = 1;
+                ",
+            )
+            .unwrap();
+        drop(connection);
+
+        let mut migrated = Store::open(&database_path).unwrap();
+        let downloads = migrated.load_downloads().unwrap();
+        let version: i64 = migrated
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+
+        assert_eq!(version, DATABASE_VERSION);
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].package_id, None);
+        assert_eq!(downloads[0].url, "https://example.com/old.bin");
     }
 
     #[test]
