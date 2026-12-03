@@ -59,11 +59,13 @@ tracker use are enabled by default, and active torrents may upload to connected
 peers. The adapter is not yet connected to the desktop UI and does not provide
 a persistent VWT queue, startup recovery, or per-torrent priorities.
 
-A manifest-license scan of the 115 newly introduced normal dependencies across
-target platforms found declared MIT, Apache-2.0, BSD, ISC, Zlib, Unlicense,
-and BSL-1.0 (Boost Software License) choices. `r-efi` also declares an
-LGPL-2.1-or-later alternative alongside MIT and Apache-2.0 choices. This scan
-records SPDX expressions, not a review of every upstream copyright notice.
+A manifest-license scan of the 295 active normal dependencies across target
+platforms found mostly MIT, Apache-2.0, BSD, ISC, Zlib, Unlicense, and BSL-1.0
+(Boost Software License) choices. It also includes `option-ext` under MPL-2.0
+and `webpki-root-certs` under CDLA-Permissive-2.0. `r-efi` declares an
+LGPL-2.1-or-later alternative alongside MIT and Apache-2.0 choices. The scan
+records SPDX expressions, not a review of every upstream copyright notice;
+retain notices and review these license terms before release.
 
 The adapter still needs compilation, focused tests, Windows CI, and a review of
 runtime/shutdown behavior before release adoption. Local builds and tests have
