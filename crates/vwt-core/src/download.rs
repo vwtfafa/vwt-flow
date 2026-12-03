@@ -62,7 +62,10 @@ impl fmt::Display for DownloadError {
             }
             Self::Io(error) => write!(formatter, "A local file operation failed: {error}"),
             Self::Persist(error) => {
-                write!(formatter, "Could not safely finalize the downloaded file: {error}")
+                write!(
+                    formatter,
+                    "Could not safely finalize the downloaded file: {error}"
+                )
             }
         }
     }
@@ -81,8 +84,8 @@ impl Error for DownloadError {
 }
 
 pub fn parse_download_url(input: &str) -> Result<Url, DownloadError> {
-    let url = Url::parse(input.trim())
-        .map_err(|error| DownloadError::InvalidUrl(error.to_string()))?;
+    let url =
+        Url::parse(input.trim()).map_err(|error| DownloadError::InvalidUrl(error.to_string()))?;
 
     if !matches!(url.scheme(), "http" | "https") {
         return Err(DownloadError::UnsupportedScheme);
@@ -204,7 +207,9 @@ mod tests {
     #[test]
     fn parses_http_and_https_urls_and_trims_whitespace() {
         assert_eq!(
-            parse_download_url(" https://example.com/file.zip ").unwrap().scheme(),
+            parse_download_url(" https://example.com/file.zip ")
+                .unwrap()
+                .scheme(),
             "https"
         );
         assert_eq!(
@@ -229,8 +234,8 @@ mod tests {
 
     #[test]
     fn suggests_a_name_from_the_url_path_or_uses_a_fallback() {
-        let file_url = parse_download_url("https://example.com/files/archive.zip?token=hidden")
-            .unwrap();
+        let file_url =
+            parse_download_url("https://example.com/files/archive.zip?token=hidden").unwrap();
         let root_url = parse_download_url("https://example.com/").unwrap();
 
         assert_eq!(suggested_filename(&file_url), "archive.zip");
