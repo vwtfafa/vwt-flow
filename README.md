@@ -35,7 +35,9 @@ transfer over.
 The workspace contains the `vwt-core` download library and the `vwt-app`
 desktop UI. See [MVP.md](docs/MVP.md) for scope and [PLAN.md](PLAN.md) for the
 roadmap. The planned host-specific resolver boundary is described in
-[EXTENSIONS.md](docs/EXTENSIONS.md).
+[EXTENSIONS.md](docs/EXTENSIONS.md). See
+[TORRENT_ENGINE_EVALUATION.md](docs/TORRENT_ENGINE_EVALUATION.md) for the
+Phase 5 engine comparison.
 
 ## License
 
