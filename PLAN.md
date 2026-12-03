@@ -53,7 +53,7 @@ BitTorrent as a separate module only after the direct-download core is stable.
 
 - [x] Group related downloads into named packages.
 - [x] Import multiple links from text or a supported link-list format.
-- [ ] Add a documented extension point for host-specific integrations.
+- [x] Add a documented extension point for host-specific integrations.
 - [ ] Implement host integrations only where permitted by the service.
 - [ ] Evaluate archive inspection or extraction as an optional feature.
 
