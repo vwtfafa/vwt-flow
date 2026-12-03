@@ -51,8 +51,8 @@ BitTorrent as a separate module only after the direct-download core is stable.
 
 ## Phase 4 — Link-management features
 
-- [ ] Group related downloads into named packages.
-- [ ] Import multiple links from text or a supported link-list format.
+- [x] Group related downloads into named packages.
+- [x] Import multiple links from text or a supported link-list format.
 - [ ] Add a documented extension point for host-specific integrations.
 - [ ] Implement host integrations only where permitted by the service.
 - [ ] Evaluate archive inspection or extraction as an optional feature.
