@@ -533,15 +533,15 @@ async fn open_response(
 
     if offset > 0 {
         if response.status() == StatusCode::PARTIAL_CONTENT {
-            if let Some((range_start, total)) = parse_content_range(&response) {
-                if range_start == offset {
-                    let total = total.or_else(|| {
-                        response
-                            .content_length()
-                            .map(|remaining| offset.saturating_add(remaining))
-                    });
-                    return Ok(Some((response, offset, total)));
-                }
+            if let Some((range_start, total)) = parse_content_range(&response)
+                && range_start == offset
+            {
+                let total = total.or_else(|| {
+                    response
+                        .content_length()
+                        .map(|remaining| offset.saturating_add(remaining))
+                });
+                return Ok(Some((response, offset, total)));
             }
         } else if response.status() == StatusCode::OK {
             partial_file.set_len(0).map_err(DownloadError::Io)?;
