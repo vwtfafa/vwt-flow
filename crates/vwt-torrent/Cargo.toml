@@ -10,5 +10,6 @@ rust-version.workspace = true
 [dependencies]
 anyhow = "1.0"
 librqbit = { version = "=9.1.0", default-features = false, features = ["rust-tls"] }
+tokio = { version = "1.54.1", features = ["net", "rt", "time"] }
 thiserror = "2.0"
 url = "2.5"
