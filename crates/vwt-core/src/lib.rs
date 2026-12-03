@@ -11,5 +11,6 @@ pub use download::{
     partial_download_path, suggested_filename, validate_sha256,
 };
 pub use queue::{
-    DownloadEntry, DownloadQueue, DownloadState, QueueError, QueueEvent, QueueSettings,
+    DownloadEntry, DownloadPackage, DownloadQueue, DownloadState, QueueError, QueueEvent,
+    QueueSettings,
 };
