@@ -564,7 +564,7 @@ fn unique_destination(
         })
         .collect::<String>();
     safe_name = safe_name
-        .trim_end_matches(|character| character == ' ' || character == '.')
+        .trim_end_matches([' ', '.'])
         .to_owned();
     if safe_name.is_empty() {
         safe_name = "download".to_owned();
