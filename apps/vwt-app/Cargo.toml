@@ -9,4 +9,5 @@ rust-version.workspace = true
 
 [dependencies]
 eframe = "0.38"
+rfd = "0.18.0"
 vwt-core = { path = "../../crates/vwt-core" }
