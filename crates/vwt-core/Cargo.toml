@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 reqwest = { version = "0.13.5", features = ["stream"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 sha2 = "0.10.9"
 
 tokio = { version = "1.54.1", features = ["net", "rt", "time"] }
